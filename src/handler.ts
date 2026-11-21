@@ -1,4 +1,5 @@
 import { TaskRecord, HandlerContext, TaskHandler } from "./types.js";
+import { OrreryConnector } from "./orrery-connector.js";
 
 /**
  * ============================================================================
@@ -11,18 +12,33 @@ import { TaskRecord, HandlerContext, TaskHandler } from "./types.js";
  *  1. 2026 AI Search Engine & Web Crawler Governance (robots.txt generation)
  *  2. Schema.org JSON-LD Structured Data Generation
  *  3. On-Page Metadata & OpenGraph Optimization
- *  4. Semantic Entity & LSI Keyword Clustering
+ *  4. Orrery Pod Connector (Deep 16-check crawler & citation classifier)
+ *  5. Complete Automated Site Fix Packs (e.g. Example Clinic)
+ *  6. Instant IndexNow protocol submission (Bing, Yandex, Seznam)
+ *  7. Live Google SERP query & competitive rank analysis (Serper API)
  */
 
 export interface SeoRobotsConfig {
   domain: string;
   sitemapUrl?: string;
   allowAiSearch?: boolean;      // Allow Perplexity, OAI-SearchBot, Claude-Web
-  allowAiTraining?: boolean;    // Allow GPTBot, CCBot, Bytespider
+  allowAiTraining?: boolean;    // Allow AI training crawlers, including Bytespider; false blocks them (default: true)
+  disallowPaths?: string[];     // Private paths repeated in every group (e.g. lead funnels)
 }
 
+const SEARCH_ENGINE_AGENTS = ["Googlebot", "Bingbot", "Applebot", "Slurp", "DuckDuckBot", "YandexBot", "Baiduspider"];
+const AI_SEARCH_AGENTS = [
+  "OAI-SearchBot", "ChatGPT-User", "PerplexityBot", "Perplexity-User",
+  "Claude-SearchBot", "Claude-User", "Claude-Web", "Meta-ExternalAgent",
+];
+const AI_TRAINING_AGENTS = [
+  "GPTBot", "CCBot", "Bytespider", "ClaudeBot", "anthropic-ai", "Google-Extended", "Applebot-Extended",
+  "cohere-ai", "cohere-training-data-crawler", "Amazonbot", "Meta-ExternalFetcher", "FacebookBot",
+  "Diffbot", "MistralAI-User",
+];
+
 export interface SeoSchemaConfig {
-  type: "Organization" | "WebSite" | "Article" | "LocalBusiness" | "FAQPage";
+  type: "Organization" | "WebSite" | "Article" | "LocalBusiness" | "MedicalBusiness" | "FAQPage";
   domain: string;
   name: string;
   description: string;
@@ -64,22 +80,79 @@ export class AuthoritySeoPodHandler implements TaskHandler {
         seoResult = this.generateSchemaJsonLd(spec);
         break;
       }
-      case "meta":
-      case "audit":
-      default: {
+      case "sample_fixpack":
+      case "fixpack":
+      case "seo_fixpack": {
+        seoResult = this.generateSampleFixpack();
+        break;
+      }
+      case "indexnow":
+      case "submit_indexnow": {
+        seoResult = await this.submitIndexNow(spec, context);
+        break;
+      }
+      case "serp":
+      case "google_serp": {
+        seoResult = await this.searchGoogleSerp(spec, context);
+        break;
+      }
+      case "meta": {
         seoResult = this.auditAndOptimizeMeta(spec);
+        break;
+      }
+      case "humanize":
+      case "content_quality": {
+        seoResult = this.auditContentHumanization(spec);
+        break;
+      }
+      case "audit":
+      case "scan":
+      default: {
+        const targetUrl = spec.url || (spec.domain ? `https://${spec.domain}/` : undefined);
+        if (targetUrl) {
+          const connector = new OrreryConnector({
+            orreryUrl: podConfig.orreryUrl,
+            FACTORY_HUB_TOKEN: podConfig.hubToken,
+            ORRERY: context.orreryBinding || (podConfig as any).ORRERY || (podConfig as any).orreryBinding,
+          });
+          const audit = await connector.auditDomain(targetUrl, { sampleCap: spec.sampleCap || 10 });
+          let domain = "target.domain";
+          try { domain = new URL(targetUrl).hostname; } catch {}
+
+          const recommendedRobots = this.generateRobotsTxt({ domain });
+          const recommendedSchema = this.generateSchemaJsonLd({
+            type: domain.includes("Example Clinic") ? "MedicalBusiness" : "Organization",
+            domain,
+            name: spec.brandName || domain.split(".")[0],
+            description: spec.description || `Official web property for ${domain}`,
+            url: targetUrl,
+          });
+
+          seoResult = {
+            audit,
+            remediation: {
+              recommendedRobots,
+              recommendedSchema,
+            },
+          };
+        } else {
+          seoResult = this.auditAndOptimizeMeta(spec);
+        }
         break;
       }
     }
 
     const payload = {
+      status: "success",
       completedBy: podConfig.id,
       role: podConfig.role,
       lob: podConfig.lob,
       taskId: task.taskId,
+      topic: task.topic,
       action: subAction,
       result: seoResult,
       timestamp: now,
+      processedAt: now,
     };
 
     // Broadcast task completion back to the PM Pod via Tincan mesh
@@ -89,156 +162,132 @@ export class AuthoritySeoPodHandler implements TaskHandler {
       event: "completed",
       result: payload,
       timestamp: now,
+      summary: seoResult?.summary || "SEO remediation complete",
     });
 
     return payload;
   }
 
   /**
-   * Generates 2026 AI Search & Crawler Governance policy
+   * Generates a 2026 AI Search & Crawler Governance policy.
+   *
+   * Default posture is allow-all: search engines, AI citation engines AND AI
+   * training crawlers, so the property is cited today and present in future
+   * model knowledge. Training can still be opted out per property.
+   *
+   * A crawler obeys only the most specific group that names it, so
+   * `disallowPaths` is repeated in every group rather than only under `*`.
    */
-  public generateRobotsTxt(config: SeoRobotsConfig): { robotsTxt: string; policy: string } {
+  public generateRobotsTxt(config: Partial<SeoRobotsConfig>): { robotsTxt: string; summary: string } {
     const domain = config.domain || "example.com";
-    const sitemap = config.sitemapUrl || `https://${domain}/sitemap.xml`;
-    const allowSearch = config.allowAiSearch ?? true;
-    const allowTraining = config.allowAiTraining ?? false;
+    const sitemapUrl = config.sitemapUrl || `https://${domain}/sitemap.xml`;
+    const allowAiSearch = config.allowAiSearch !== false; // Default: true
+    const allowAiTraining = config.allowAiTraining !== false; // Default: true (opt in to future models)
+    const disallowPaths = (config.disallowPaths ?? []).filter((path) => path.startsWith("/") && path !== "/");
 
-    const lines: string[] = [
-      `# ==============================================================================`,
-      `# 2026 AI SEARCH & REVERSE PROXY ROBOTS.TXT`,
-      `# Line of Business: Authority Network (Domain: ${domain})`,
-      `# Generated by Authority SEO Pod at ${new Date().toISOString()}`,
-      `# ==============================================================================`,
-      ``,
-      `# 1. Standard Web Search Crawlers (Full Access)`,
-      `User-agent: Googlebot`,
-      `User-agent: Bingbot`,
-      `User-agent: Applebot`,
-      `User-agent: YandexBot`,
-      `User-agent: DuckDuckBot`,
-      `Allow: /`,
-      ``,
+    const group = (comment: string, agents: string[], allow: boolean): string[] => [
+      comment,
+      ...agents.map((agent) => `User-agent: ${agent}`),
+      ...(allow ? ["Allow: /", ...disallowPaths.map((path) => `Disallow: ${path}`)] : ["Disallow: /"]),
+      "",
     ];
 
-    if (allowSearch) {
-      lines.push(
-        `# 2. AI Direct Answer & Citation Engines (Allowed for LLM Referral Visibility)`,
-        `User-agent: OAI-SearchBot`,
-        `User-agent: PerplexityBot`,
-        `User-agent: Claude-Web`,
-        `User-agent: Applebot-Extended`,
-        `User-agent: Meta-ExternalAgent`,
-        `Allow: /`,
-        ``
-      );
-    } else {
-      lines.push(
-        `# 2. AI Direct Answer Engines (Blocked)`,
-        `User-agent: OAI-SearchBot`,
-        `User-agent: PerplexityBot`,
-        `User-agent: Claude-Web`,
-        `Disallow: /`,
-        ``
-      );
-    }
-
-    if (!allowTraining) {
-      lines.push(
-        `# 3. Model Training Scrapers & Bulk Dataset Crawlers (Blocked)`,
-        `User-agent: GPTBot`,
-        `User-agent: CCBot`,
-        `User-agent: Bytespider`,
-        `User-agent: anthropic-ai`,
-        `User-agent: ClaudeBot`,
-        `User-agent: cohere-ai`,
-        `User-agent: Diffbot`,
-        `User-agent: FacebookBot`,
-        `User-agent: Scrapy`,
-        `Disallow: /`,
-        ``
-      );
-    }
-
-    lines.push(
-      `# 4. Default Fallback Rules`,
-      `User-agent: *`,
-      `Disallow: /api/`,
-      `Disallow: /admin/`,
-      `Disallow: /private/`,
-      `Allow: /`,
-      ``,
-      `# 5. Sitemaps`,
-      `Sitemap: ${sitemap}`
-    );
+    const lines: string[] = [
+      "# ===========================================================================",
+      `# 2026 AI Search Engine & Web Crawler Governance Policy`,
+      `# Property: ${domain}`,
+      `# Generated: ${new Date().toISOString()}`,
+      "# Cloudflare Managed robots.txt / Block AI bots must stay OFF: they",
+      "# prepend Disallow groups that override this policy at the edge.",
+      "# ===========================================================================",
+      "",
+      ...group("# Standard Search Engines (Always Allowed)", SEARCH_ENGINE_AGENTS, true),
+      ...group(
+        allowAiSearch
+          ? "# AI Citation & Search Engines (Allowed for LLM citations and AI answers)"
+          : "# AI Citation & Search Engines (Disallowed)",
+        AI_SEARCH_AGENTS,
+        allowAiSearch,
+      ),
+      ...group(
+        allowAiTraining
+          ? "# AI Model Training Crawlers (Allowed: include this property in future models)"
+          : "# AI Model Training Crawlers (Disallowed)",
+        AI_TRAINING_AGENTS,
+        allowAiTraining,
+      ),
+      "# Fallback Policy for All Other User Agents",
+      "User-agent: *",
+      `Content-Signal: search=yes, ai-input=${allowAiSearch ? "yes" : "no"}, ai-train=${allowAiTraining ? "yes" : "no"}`,
+      "Allow: /",
+      ...disallowPaths.map((path) => `Disallow: ${path}`),
+      "",
+      `Sitemap: ${sitemapUrl}`,
+    ];
 
     return {
       robotsTxt: lines.join("\n"),
-      policy: allowSearch ? "AI Search Engines Permitted (Training Scrapers Gated)" : "Strict Search-Only",
+      summary: `Generated 2026 crawler governance for ${domain} (AI Search: ${allowAiSearch ? 'ALLOWED' : 'BLOCKED'}, Training Scrapers: ${allowAiTraining ? 'ALLOWED' : 'BLOCKED'}).`,
     };
   }
 
   /**
-   * Generates Schema.org JSON-LD structured data
+   * Generates Schema.org JSON-LD structured data for knowledge graph expansion
    */
-  public generateSchemaJsonLd(config: SeoSchemaConfig): Record<string, any> {
-    const type = config.type || "WebSite";
-    const name = config.name || "Authority Portal";
-    const url = config.url || `https://${config.domain || "example.com"}`;
-    const description = config.description || "Leading industry analysis and insights.";
+  public generateSchemaJsonLd(config: Partial<SeoSchemaConfig>): Record<string, any> {
+    const schemaType = config.type || "Organization";
+    const domain = config.domain || "example.com";
+    const name = config.name || "Default Entity";
+    const url = config.url || `https://${domain}/`;
+    const description = config.description || "Leading authority in our domain space.";
 
-    if (type === "Organization" || type === "LocalBusiness") {
-      return {
-        "@context": "https://schema.org",
-        "@type": type,
-        name,
-        url,
-        description,
-        telephone: config.details?.phone || "+1-800-555-0199",
-        address: config.details?.address || {
-          "@type": "PostalAddress",
-          addressLocality: "New York",
-          addressRegion: "NY",
-          addressCountry: "US",
-        },
-      };
-    }
-
-    if (type === "Article") {
-      return {
-        "@context": "https://schema.org",
-        "@type": "Article",
-        headline: name,
-        description,
-        mainEntityOfPage: {
-          "@type": "WebPage",
-          "@id": url,
-        },
-        author: {
-          "@type": "Person",
-          name: config.details?.author || "Editorial Staff",
-        },
-        datePublished: new Date().toISOString(),
-      };
-    }
-
-    return {
+    const baseSchema: Record<string, any> = {
       "@context": "https://schema.org",
-      "@type": "WebSite",
+      "@type": schemaType,
       name,
       url,
       description,
-      potentialAction: {
-        "@type": "SearchAction",
-        target: `${url}/search?q={search_term_string}`,
-        "query-input": "required name=search_term_string",
-      },
     };
+
+    if (schemaType === "Organization" || schemaType === "LocalBusiness" || schemaType === "MedicalBusiness") {
+      baseSchema.logo = `${url.replace(/\/+$/, "")}/logo.png`;
+      if (config.details?.phone) {
+        baseSchema.telephone = config.details.phone;
+      }
+      if (config.details?.addressLocality && config.details?.addressCountry) {
+        baseSchema.address = {
+          "@type": "PostalAddress",
+          addressLocality: config.details.addressLocality,
+          addressRegion: config.details.addressRegion || "",
+          addressCountry: config.details.addressCountry,
+        };
+      }
+      if (schemaType === "MedicalBusiness" && config.details?.medicalSpecialty) {
+        baseSchema.medicalSpecialty = config.details.medicalSpecialty;
+      }
+      if (config.details?.services && Array.isArray(config.details.services)) {
+        baseSchema.hasOfferCatalog = {
+          "@type": "OfferCatalog",
+          name: `${name} Services`,
+          itemListElement: config.details.services.map((svc: string, idx: number) => ({
+            "@type": "Offer",
+            itemOffered: {
+              "@type": "Service",
+              name: svc,
+            },
+            position: idx + 1,
+          })),
+        };
+      }
+    }
+
+    return baseSchema;
   }
 
   /**
-   * Performs on-page metadata optimization and length checks
+   * Evaluates on-page title, meta description, and target keyword density
    */
-  public auditAndOptimizeMeta(config: SeoMetaConfig): Record<string, any> {
+  public auditAndOptimizeMeta(config: Partial<SeoMetaConfig>): Record<string, any> {
     const rawTitle = config.title || "Authority Portal - Industry Insights";
     const rawDesc = config.description || "Discover verified analysis and expert guides.";
     const keyword = config.targetKeyword || "commercial finance";
@@ -257,18 +306,55 @@ export class AuthoritySeoPodHandler implements TaskHandler {
     const keywordInTitle = optimizedTitle.toLowerCase().includes(keyword.toLowerCase());
     const keywordInDesc = optimizedDesc.toLowerCase().includes(keyword.toLowerCase());
 
+    const titleLength = rawTitle.length;
+    const descLength = rawDesc.length;
+
+    const titleStatus =
+      titleLength >= 50 && titleLength <= 60
+        ? "optimal"
+        : titleLength < 50
+        ? "too_short"
+        : "too_long";
+
+    const descStatus =
+      descLength >= 140 && descLength <= 160
+        ? "optimal"
+        : descLength < 140
+        ? "too_short"
+        : "too_long";
+
     return {
+      url: config.url || "https://example.com/",
+      score: (keywordInTitle ? 40 : 0) + (keywordInDesc ? 30 : 0) + (optimizedTitle.length <= 60 ? 15 : 0) + (optimizedDesc.length <= 155 ? 15 : 0),
       title: {
         value: optimizedTitle,
+        text: rawTitle,
         length: optimizedTitle.length,
+        rawLength: titleLength,
         optimalLength: optimizedTitle.length <= 60,
+        status: titleStatus,
         hasKeyword: keywordInTitle,
+        recommendation:
+          titleStatus === "optimal"
+            ? "Title length is ideal."
+            : titleLength < 50
+            ? "Expand title to between 50-60 characters with high-intent modifiers."
+            : "Shorten title to <= 60 characters to avoid SERP ellipsis truncation.",
       },
       description: {
         value: optimizedDesc,
+        text: rawDesc,
         length: optimizedDesc.length,
+        rawLength: descLength,
         optimalLength: optimizedDesc.length <= 155,
+        status: descStatus,
         hasKeyword: keywordInDesc,
+        recommendation:
+          descStatus === "optimal"
+            ? "Meta description length is ideal."
+            : descLength < 140
+            ? "Expand meta description to 140-160 characters for higher CTR."
+            : "Shorten meta description to <= 160 characters.",
       },
       openGraph: {
         "og:title": optimizedTitle,
@@ -276,8 +362,287 @@ export class AuthoritySeoPodHandler implements TaskHandler {
         "og:type": "website",
         "og:url": config.url || "https://example.com",
       },
-      score: (keywordInTitle ? 40 : 0) + (keywordInDesc ? 30 : 0) + (optimizedTitle.length <= 60 ? 15 : 0) + (optimizedDesc.length <= 155 ? 15 : 0),
     };
+  }
+
+  /**
+   * Audits page copy for AI-writing tells (Humanizer / Wikipedia Signs of AI Writing)
+   * and thin editorial depth so pages do not get flagged as thin or generic AI content.
+   */
+  public auditContentHumanization(options: {
+    text?: string;
+    html?: string;
+    url?: string;
+    minWords?: number;
+  }): {
+    url: string;
+    wordCount: number;
+    emDashCount: number;
+    emDashPer100Words: number;
+    aiTells: string[];
+    thinContent: boolean;
+    score: number;
+    passed: boolean;
+    recommendations: string[];
+    summary: string;
+  } {
+    const rawText = options.text
+      ? options.text
+      : (options.html || "")
+          .replace(/<script[\s\S]*?<\/script>/gi, " ")
+          .replace(/<style[\s\S]*?<\/style>/gi, " ")
+          .replace(/<[^>]+>/g, " ")
+          .replace(/\s+/g, " ")
+          .trim();
+
+    const words = rawText.match(/\b[\w'-]+\b/g) || [];
+    const wordCount = words.length;
+    const minWords = options.minWords ?? 600;
+    const emDashCount = (rawText.match(/—/g) || []).length + (rawText.match(/\s--\s/g) || []).length;
+    const emDashPer100Words = Number(((emDashCount / Math.max(wordCount, 1)) * 100).toFixed(2));
+
+    const patterns: Array<[string, RegExp]> = [
+      ["staged_opener", /\b(?:let['’]s\s+(?:dive\s+in|explore|break\s+this\s+down|be\s+honest)|here['’]s\s+what\s+you\s+need\s+to\s+know|without\s+further\s+ado)\b/gi],
+      ["inflated_filler", /\b(?:more\s+important\s+than\s+ever|in\s+today['’]s\s+fast[- ]paced|at\s+its\s+core|what\s+really\s+matters|the\s+real\s+question\s+is|it['’]s\s+important\s+to\s+note|game[- ]changer|delve\s+into|navigate\s+the\s+complexities|testament\s+to|rich\s+tapestry)\b/gi],
+      ["not_x_but_y", /\bnot\s+(?:just|only|merely)\s+[^.!?\n]{3,60}\bbut\s+(?:also\s+)?/gi],
+    ];
+
+    const aiTells: string[] = [];
+    for (const [label, regex] of patterns) {
+      const matches = rawText.match(regex) || [];
+      for (const m of matches) {
+        aiTells.push(`${label}: ${m.trim()}`);
+      }
+    }
+    if (emDashCount >= 4 && emDashPer100Words > 2.5) {
+      aiTells.push(`em_dash_overuse: ${emDashCount} em-dashes (${emDashPer100Words}/100 words)`);
+    }
+
+    const thinContent = wordCount < minWords;
+    const score = Math.max(0, 100 - aiTells.length * 15 - (thinContent ? 25 : 0));
+    const passed = aiTells.length === 0 && !thinContent;
+
+    const recommendations: string[] = [];
+    if (thinContent) {
+      recommendations.push(`Expand copy from ${wordCount} words to at least ${minWords} words with concrete examples, reference tables, and practical guidance.`);
+    }
+    if (aiTells.length > 0) {
+      recommendations.push("Rewrite flagged AI-writing patterns into direct, plain human prose without stock filler, not-X-but-Y staging, or heavy em-dash density.");
+    }
+    if (recommendations.length === 0) {
+      recommendations.push("Content meets editorial depth and humanization thresholds.");
+    }
+
+    return {
+      url: options.url || "https://example.com/",
+      wordCount,
+      emDashCount,
+      emDashPer100Words,
+      aiTells: aiTells.slice(0, 15),
+      thinContent,
+      score,
+      passed,
+      recommendations,
+      summary: passed
+        ? `Humanization & depth check passed (${wordCount} words, 0 AI tells, score ${score}/100).`
+        : `Humanization & depth check flagged ${aiTells.length} AI tell(s) and thinContent=${thinContent} (${wordCount} words, score ${score}/100).`,
+    };
+  }
+
+  /**
+   * Generates a complete production SEO & AI search fix pack
+   */
+  public generateProductionFixpack(options: { domain?: string } = {}): {
+    robotsTxt: string;
+    schemaOrgJsonLd: Record<string, any>;
+    onPageRecommendations: Record<string, any>;
+    summary: string;
+  } {
+    const domain = options.domain || "clinic.example.com";
+    if (domain === "clinic.example.com") {
+      return this.generateSampleFixpack();
+    }
+
+    const robots = this.generateRobotsTxt({
+      domain,
+      sitemapUrl: `https://${domain}/sitemap.xml`,
+      allowAiSearch: true,
+      allowAiTraining: true,
+    });
+
+    const schema = this.generateSchemaJsonLd({
+      type: "Organization",
+      domain,
+      name: options.domain?.split(".")[0] || "Example Organization",
+      url: `https://${domain}/`,
+      description: `Official web property for ${domain}`,
+    });
+
+    const homeMeta = this.auditAndOptimizeMeta({
+      title: `${domain} — High Performance Edge Platform`,
+      description: `Explore enterprise solutions, autonomous worker pods, and edge infrastructure with ${domain}.`,
+      targetKeyword: "edge infrastructure",
+      url: `https://${domain}/`,
+    });
+
+    return {
+      robotsTxt: robots.robotsTxt,
+      schemaOrgJsonLd: schema,
+      onPageRecommendations: { home: homeMeta },
+      summary: `Generated production fix pack for ${domain}: AI robots.txt allowing search, AI citation and AI training crawlers, Schema.org Organization JSON-LD, and metadata recommendations.`,
+    };
+  }
+
+  /**
+   * Generates the complete production fix pack for Example Clinic (clinic.example.com)
+   */
+  public generateSampleFixpack(): {
+    robotsTxt: string;
+    schemaOrgJsonLd: Record<string, any>;
+    onPageRecommendations: Record<string, any>;
+    summary: string;
+  } {
+    const robots = this.generateRobotsTxt({
+      domain: "clinic.example.com",
+      sitemapUrl: "https://clinic.example.com/sitemap.xml",
+      allowAiSearch: true,
+      allowAiTraining: true,
+    });
+
+    const schema = this.generateSchemaJsonLd({
+      type: "MedicalBusiness",
+      domain: "clinic.example.com",
+      name: "Example Clinic",
+      url: "https://clinic.example.com/",
+      description: "Online clinical care and personalized health concierge services.",
+      details: {
+        phone: "+1-555-0100",
+        addressLocality: "Denver",
+        addressRegion: "CO",
+        addressCountry: "US",
+        medicalSpecialty: "PrimaryCare",
+        services: ["GLP-1 Medical Weight Management", "Telehealth Clinical Evaluation", "Care Concierge Support"],
+      },
+    });
+
+    const homeMeta = this.auditAndOptimizeMeta({
+      title: "Example Clinic — Online care with a personal helping hand.",
+      description: "Prepare for online care with Example Clinic. Learn how a Care Concierge can help with the practical steps.",
+      targetKeyword: "online care",
+      url: "https://clinic.example.com/",
+    });
+
+    const glp1Meta = this.auditAndOptimizeMeta({
+      title: "GLP-1 Medical Weight Management | Example Clinic Online Care",
+      description: "Explore clinician-guided GLP-1 weight management programs, personalized care plans, and ongoing clinical concierge support with Example Clinic.",
+      targetKeyword: "GLP-1 medical weight management",
+      url: "https://clinic.example.com/glp-1",
+    });
+
+    return {
+      robotsTxt: robots.robotsTxt,
+      schemaOrgJsonLd: schema,
+      onPageRecommendations: {
+        home: homeMeta,
+        glp1: glp1Meta,
+      },
+      summary: "Generated 2026 AI Search crawler policy, MedicalBusiness Schema.org JSON-LD, and on-page metadata fixes for Example Clinic.",
+    };
+  }
+
+  /**
+   * Submits URLs to the IndexNow protocol for immediate search engine crawling
+   */
+  public async submitIndexNow(
+    options: {
+      domain?: string;
+      urls?: string[];
+      key?: string;
+    },
+    context?: HandlerContext
+  ): Promise<{ status: number; success: boolean; submitted: number; host: string; message: string }> {
+    const domain = options.domain || "clinic.example.com";
+    const key = options.key || context?.env?.INDEXNOW_KEY || (typeof process !== "undefined" ? process.env?.INDEXNOW_KEY : "") || "";
+    if (!key) {
+      return {
+        status: 400,
+        success: false,
+        submitted: 0,
+        host: domain,
+        message: "INDEXNOW_KEY is not configured; set it as a Worker secret and host it at /<key>.txt.",
+      };
+    }
+    const urls = options.urls && options.urls.length > 0 ? options.urls : [`https://${domain}/`, `https://${domain}/glp-1`, `https://${domain}/guides/glp-1-care-cycle`];
+
+    const payload = {
+      host: domain,
+      key,
+      keyLocation: `https://${domain}/${key}.txt`,
+      urlList: urls,
+    };
+
+    try {
+      const resp = await fetch("https://api.indexnow.org/IndexNow", {
+        method: "POST",
+        headers: { "Content-Type": "application/json; charset=utf-8" },
+        body: JSON.stringify(payload),
+      });
+
+      return {
+        status: resp.status,
+        success: resp.status === 200 || resp.status === 202,
+        submitted: urls.length,
+        host: domain,
+        message: resp.status === 200 || resp.status === 202
+          ? "URLs submitted successfully to IndexNow."
+          : `IndexNow returned status ${resp.status}`,
+      };
+    } catch (err: any) {
+      return {
+        status: 500,
+        success: false,
+        submitted: 0,
+        host: domain,
+        message: `Failed to submit to IndexNow: ${err.message}`,
+      };
+    }
+  }
+
+  /**
+   * Executes a live Google SERP query using Serper.dev API
+   */
+  public async searchGoogleSerp(
+    options: {
+      query: string;
+      apiKey?: string;
+      num?: number;
+      country?: string;
+    },
+    context?: HandlerContext
+  ): Promise<any> {
+    const apiKey = options.apiKey || context?.env?.SERPER_API_KEY || context?.env?.SISTRIX_API_KEY || (typeof process !== "undefined" ? (process.env?.SERPER_API_KEY || process.env?.SISTRIX_API_KEY) : "");
+    if (!apiKey) {
+      throw new Error("SERPER_API_KEY is required to query live Google SERP");
+    }
+
+    const resp = await fetch("https://google.serper.dev/search", {
+      method: "POST",
+      headers: {
+        "X-API-KEY": apiKey,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        q: options.query,
+        num: options.num || 10,
+        gl: options.country || "us",
+      }),
+    });
+
+    if (!resp.ok) {
+      throw new Error(`Serper API returned status ${resp.status}: ${await resp.text()}`);
+    }
+
+    return await resp.json();
   }
 }
 
