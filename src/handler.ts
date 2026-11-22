@@ -115,6 +115,11 @@ export class AuthoritySeoPodHandler implements TaskHandler {
         seoResult = await this.redditSerpAndParasite(spec, context);
         break;
       }
+      case "rag_audit":
+      case "rag_chunkability": {
+        seoResult = this.auditRagChunkability(spec);
+        break;
+      }
       case "audit":
       case "scan":
       default: {
@@ -590,6 +595,83 @@ export class AuthoritySeoPodHandler implements TaskHandler {
         devToCanonical: `Set canonical_url: ${options.canonicalUrl} in frontmatter if cross-posting technical/data breakdowns.`,
       },
       summary: `Prepared Reddit SERP queue (${redditThreads.length} threads via ${serpSource}) and canonical distribution plan for "${options.topic}".`,
+    };
+  }
+
+  /**
+   * Audits HTML structure for RAG retrieval and AI citation readiness
+   * (Perplexity Sonar, Tavily, Brave Search, Gemini Deep Research).
+   */
+  public auditRagChunkability(options: {
+    html?: string;
+    url?: string;
+    hasLlmsTxt?: boolean;
+  }): {
+    url: string;
+    h2Chunks: number;
+    danglingOpeners: string[];
+    oversizedChunks: string[];
+    hasExtractableTable: boolean;
+    hasLlmsTxt: boolean;
+    score: number;
+    passed: boolean;
+    recommendations: string[];
+    summary: string;
+  } {
+    const raw = options.html || "";
+    const sections = [...raw.matchAll(/<h2[^>]*>([\s\S]*?)<\/h2>([\s\S]*?)(?=<h2\b|<\/main>|<\/article>|$)/gi)];
+    const danglingRe = /^(?:this|these|those|it|they|as\s+mentioned\s+above|as\s+noted\s+above|in\s+that\s+case)\b/i;
+    const danglingOpeners: string[] = [];
+    const oversizedChunks: string[] = [];
+    let h2Chunks = 0;
+
+    for (const match of sections) {
+      const heading = match[1].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+      const bodyText = match[2]
+        .replace(/<svg[\s\S]*?<\/svg>/gi, " ")
+        .replace(/<[^>]+>/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      const words = (bodyText.match(/\b[\w'-]+\b/g) || []).length;
+      if (words < 15) continue;
+      h2Chunks++;
+      if (danglingRe.test(bodyText)) danglingOpeners.push(heading);
+      if (words > 550) oversizedChunks.push(`${heading} (${words}w)`);
+    }
+
+    const hasExtractableTable = /<table\b/i.test(raw);
+    const hasLlmsTxt = Boolean(options.hasLlmsTxt);
+    const score = Math.max(
+      0,
+      100 - danglingOpeners.length * 15 - oversizedChunks.length * 10 - (hasExtractableTable ? 0 : 10) - (hasLlmsTxt ? 0 : 10)
+    );
+    const passed = danglingOpeners.length === 0 && oversizedChunks.length === 0 && h2Chunks >= 2;
+
+    const recommendations: string[] = [];
+    if (danglingOpeners.length > 0) {
+      recommendations.push(`Rewrite opening sentences of ${danglingOpeners.join(", ")} to name the entity explicitly instead of starting with a dangling pronoun.`);
+    }
+    if (oversizedChunks.length > 0) {
+      recommendations.push(`Split oversized H2 sections (${oversizedChunks.join(", ")}) into 150-450 word chunks for cleaner RAG retrieval.`);
+    }
+    if (!hasLlmsTxt) {
+      recommendations.push("Publish /llms.txt with canonical URLs and one-sentence answers for RAG/Deep Research discovery.");
+    }
+    if (recommendations.length === 0) {
+      recommendations.push("Page structure is cleanly chunked and ready for Sonar/Tavily/Brave/Gemini DR citation.");
+    }
+
+    return {
+      url: options.url || "https://example.com/",
+      h2Chunks,
+      danglingOpeners,
+      oversizedChunks,
+      hasExtractableTable,
+      hasLlmsTxt,
+      score,
+      passed,
+      recommendations,
+      summary: `RAG chunkability audit: ${h2Chunks} H2 chunks, ${danglingOpeners.length} dangling openers, table=${hasExtractableTable}, llms.txt=${hasLlmsTxt}, score=${score}/100.`,
     };
   }
 
