@@ -96,6 +96,11 @@ export class AuthoritySeoPodHandler implements TaskHandler {
         seoResult = await this.searchGoogleSerp(spec, context);
         break;
       }
+      case "exa":
+      case "exa_research": {
+        seoResult = await this.searchExaResearch(spec, context);
+        break;
+      }
       case "meta": {
         seoResult = this.auditAndOptimizeMeta(spec);
         break;
@@ -866,6 +871,50 @@ export class AuthoritySeoPodHandler implements TaskHandler {
 
     if (!resp.ok) {
       throw new Error(`Serper API returned status ${resp.status}: ${await resp.text()}`);
+    }
+
+    return await resp.json();
+  }
+
+  /**
+   * Executes semantic/neural research via Exa API (https://api.exa.ai/search)
+   * for competitor discovery, citation sourcing, and deep topical research.
+   */
+  public async searchExaResearch(
+    options: {
+      query: string;
+      apiKey?: string;
+      numResults?: number;
+      includeDomains?: string[];
+      excludeDomains?: string[];
+    },
+    context?: HandlerContext
+  ): Promise<any> {
+    const apiKey = options.apiKey || context?.env?.EXA_API_KEY || (typeof process !== "undefined" ? process.env?.EXA_API_KEY : "");
+    if (!apiKey) {
+      throw new Error("EXA_API_KEY is required for Exa research");
+    }
+
+    const body: Record<string, any> = {
+      query: options.query,
+      type: "auto",
+      numResults: options.numResults || 10,
+      contents: { highlights: { numSentences: 3 } },
+    };
+    if (options.includeDomains?.length) body.includeDomains = options.includeDomains;
+    if (options.excludeDomains?.length) body.excludeDomains = options.excludeDomains;
+
+    const resp = await fetch("https://api.exa.ai/search", {
+      method: "POST",
+      headers: {
+        "x-api-key": apiKey,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+    });
+
+    if (!resp.ok) {
+      throw new Error(`Exa API returned status ${resp.status}: ${await resp.text()}`);
     }
 
     return await resp.json();
