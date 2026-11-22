@@ -105,6 +105,16 @@ export class AuthoritySeoPodHandler implements TaskHandler {
         seoResult = this.auditContentHumanization(spec);
         break;
       }
+      case "refresh":
+      case "blog_refresher": {
+        seoResult = await this.blogRefresher(spec, context);
+        break;
+      }
+      case "reddit_serp":
+      case "parasite_pr": {
+        seoResult = await this.redditSerpAndParasite(spec, context);
+        break;
+      }
       case "audit":
       case "scan":
       default: {
@@ -366,19 +376,22 @@ export class AuthoritySeoPodHandler implements TaskHandler {
   }
 
   /**
-   * Audits page copy for AI-writing tells (Humanizer / Wikipedia Signs of AI Writing)
-   * and thin editorial depth so pages do not get flagged as thin or generic AI content.
+   * Audits page copy for AI-writing tells (20-pattern unslop + burstiness + first-40-words
+   * direct-answer check + optional GPTZero score gate) and thin editorial depth.
    */
   public auditContentHumanization(options: {
     text?: string;
     html?: string;
     url?: string;
     minWords?: number;
+    gptZeroAiProbability?: number;
   }): {
     url: string;
     wordCount: number;
     emDashCount: number;
     emDashPer100Words: number;
+    burstinessStdDev: number;
+    throatClearingIntro: boolean;
     aiTells: string[];
     thinContent: boolean;
     score: number;
@@ -402,9 +415,13 @@ export class AuthoritySeoPodHandler implements TaskHandler {
     const emDashPer100Words = Number(((emDashCount / Math.max(wordCount, 1)) * 100).toFixed(2));
 
     const patterns: Array<[string, RegExp]> = [
-      ["staged_opener", /\b(?:let['’]s\s+(?:dive\s+in|explore|break\s+this\s+down|be\s+honest)|here['’]s\s+what\s+you\s+need\s+to\s+know|without\s+further\s+ado)\b/gi],
-      ["inflated_filler", /\b(?:more\s+important\s+than\s+ever|in\s+today['’]s\s+fast[- ]paced|at\s+its\s+core|what\s+really\s+matters|the\s+real\s+question\s+is|it['’]s\s+important\s+to\s+note|game[- ]changer|delve\s+into|navigate\s+the\s+complexities|testament\s+to|rich\s+tapestry)\b/gi],
+      ["staged_opener", /\b(?:let['’]s\s+(?:dive\s+in|explore|break\s+this\s+down|be\s+honest)|here['’]s\s+what\s+you\s+need\s+to\s+know|without\s+further\s+ado|now\s+let['’]s\s+look\s+at)\b/gi],
+      ["inflated_filler", /\b(?:more\s+important\s+than\s+ever|in\s+today['’]s\s+fast[- ]paced|at\s+its\s+core|what\s+really\s+matters|the\s+real\s+question\s+is|it['’]s\s+important\s+to\s+note|it\s+is\s+worth\s+noting|game[- ]changer|delve\s+into|navigate\s+the\s+complexities|testament\s+to|rich\s+tapestry)\b/gi],
+      ["stock_ai_vocab", /\b(?:unleash|unlock(?:ing)?\s+the\s+(?:power|potential)|elevate\s+your|holistic\s+approach|seamless(?:ly)?\s+integrat|cutting[- ]edge|paramount|pivotal\s+role|embark\s+on\s+a\s+journey|foster(?:ing)?\s+a\s+sense|in\s+the\s+ever[- ]evolving)\b/gi],
       ["not_x_but_y", /\bnot\s+(?:just|only|merely)\s+[^.!?\n]{3,60}\bbut\s+(?:also\s+)?/gi],
+      ["one_line_closer", /\b(?:that\s+is\s+the\s+real\s+win|read\s+that\s+again|let\s+that\s+sink\s+in|this\s+shows\s+the\s+importance\s+of)\b/gi],
+      ["arguing_with_no_one", /\b(?:this\s+isn['’]t\s+(?:mainly\s+)?about|don['’]t\s+get\s+me\s+wrong|a\s+tempting\s+approach\s+would\s+be|one\s+might\s+be\s+tempted\s+to)\b/gi],
+      ["formulaic_closer", /\b(?:in\s+conclusion|to\s+sum\s+up|all\s+in\s+all|ultimately,\s+the\s+choice\s+is\s+yours)\b/gi],
     ];
 
     const aiTells: string[] = [];
@@ -418,6 +435,31 @@ export class AuthoritySeoPodHandler implements TaskHandler {
       aiTells.push(`em_dash_overuse: ${emDashCount} em-dashes (${emDashPer100Words}/100 words)`);
     }
 
+    const sentences = rawText
+      .split(/(?<=[.!?])\s+/)
+      .map(s => (s.match(/\b[\w'-]+\b/g) || []).length)
+      .filter(len => len >= 3);
+    let burstinessStdDev = 0;
+    if (sentences.length >= 6) {
+      const mean = sentences.reduce((a, b) => a + b, 0) / sentences.length;
+      burstinessStdDev = Number(
+        Math.sqrt(sentences.reduce((a, b) => a + (b - mean) ** 2, 0) / sentences.length).toFixed(2)
+      );
+      if (wordCount >= 300 && burstinessStdDev < 3.5) {
+        aiTells.push(`low_burstiness: stdDev=${burstinessStdDev} (<3.5)`);
+      }
+    }
+
+    const first40 = words.slice(0, 40).join(" ");
+    const throatClearingIntro = /^(?:in\s+today['’]s\s+world|when\s+it\s+comes\s+to|have\s+you\s+ever\s+wondered|whether\s+you['’]re\s+a)\b/i.test(first40);
+    if (throatClearingIntro) {
+      aiTells.push("throat_clearing_intro: first 40 words stall instead of giving a direct answer");
+    }
+
+    if (typeof options.gptZeroAiProbability === "number" && options.gptZeroAiProbability > 0.5) {
+      aiTells.push(`gptzero_high_ai_probability: ${Math.round(options.gptZeroAiProbability * 100)}%`);
+    }
+
     const thinContent = wordCount < minWords;
     const score = Math.max(0, 100 - aiTells.length * 15 - (thinContent ? 25 : 0));
     const passed = aiTells.length === 0 && !thinContent;
@@ -426,11 +468,14 @@ export class AuthoritySeoPodHandler implements TaskHandler {
     if (thinContent) {
       recommendations.push(`Expand copy from ${wordCount} words to at least ${minWords} words with concrete examples, reference tables, and practical guidance.`);
     }
+    if (throatClearingIntro) {
+      recommendations.push("Put the direct answer in the first 40 words without throat-clearing openers.");
+    }
     if (aiTells.length > 0) {
-      recommendations.push("Rewrite flagged AI-writing patterns into direct, plain human prose without stock filler, not-X-but-Y staging, or heavy em-dash density.");
+      recommendations.push("Rewrite flagged AI-writing patterns into direct human prose with varied sentence lengths and minimal em-dashes.");
     }
     if (recommendations.length === 0) {
-      recommendations.push("Content meets editorial depth and humanization thresholds.");
+      recommendations.push("Content passes 20-pattern unslop, burstiness, first-40-word answer, and editorial depth thresholds.");
     }
 
     return {
@@ -438,14 +483,113 @@ export class AuthoritySeoPodHandler implements TaskHandler {
       wordCount,
       emDashCount,
       emDashPer100Words,
+      burstinessStdDev,
+      throatClearingIntro,
       aiTells: aiTells.slice(0, 15),
       thinContent,
       score,
       passed,
       recommendations,
       summary: passed
-        ? `Humanization & depth check passed (${wordCount} words, 0 AI tells, score ${score}/100).`
-        : `Humanization & depth check flagged ${aiTells.length} AI tell(s) and thinContent=${thinContent} (${wordCount} words, score ${score}/100).`,
+        ? `Humanization & depth check passed (${wordCount} words, burstiness=${burstinessStdDev}, 0 AI tells, score ${score}/100).`
+        : `Humanization & depth check flagged ${aiTells.length} issue(s) and thinContent=${thinContent} (${wordCount} words, score ${score}/100).`,
+    };
+  }
+
+  /**
+   * Compares a slipping page against live top-10 SERP competitors (or provided SERP results)
+   * to generate a concrete section-by-section blog refresh plan.
+   */
+  public async blogRefresher(
+    options: {
+      url: string;
+      targetKeyword: string;
+      currentHeadings?: string[];
+      currentWordCount?: number;
+      serpResults?: { organic?: Array<{ title?: string; link?: string; snippet?: string }>; peopleAlsoAsk?: Array<{ question?: string }> };
+    },
+    context?: HandlerContext
+  ): Promise<any> {
+    let serp = options.serpResults;
+    let serpSource = "provided";
+    if (!serp) {
+      try {
+        serp = await this.searchGoogleSerp({ query: options.targetKeyword, num: 10 }, context);
+        serpSource = "live_serper";
+      } catch {
+        serp = { organic: [], peopleAlsoAsk: [] };
+        serpSource = "unavailable_no_api_key";
+      }
+    }
+    const existing = (options.currentHeadings || []).join(" ").toLowerCase();
+    const paaQuestions = (serp?.peopleAlsoAsk || [])
+      .map(q => q.question || "")
+      .filter(Boolean);
+    const missingQuestions = paaQuestions.filter(q => {
+      const tokens = q.toLowerCase().split(/\W+/).filter(t => t.length > 4);
+      return tokens.length > 0 && !tokens.some(t => existing.includes(t));
+    });
+    const competitorTitles = (serp?.organic || []).slice(0, 10).map(item => ({
+      title: item.title || "",
+      url: item.link || "",
+    }));
+
+    return {
+      url: options.url,
+      targetKeyword: options.targetKeyword,
+      serpSource,
+      currentWordCount: options.currentWordCount ?? null,
+      competitorTitles,
+      missingPaaQuestions: missingQuestions,
+      refreshChecklist: [
+        "Place a direct 40-word answer at the top of the article.",
+        "Add a structured comparison or reference table if missing.",
+        ...(missingQuestions.length > 0 ? [`Add FAQ/section answers for ${missingQuestions.length} uncovered People-Also-Ask questions.`] : []),
+        "Run auditContentHumanization before publishing so burstiness and AI-tell gates pass.",
+      ],
+      summary: `Generated blog refresh plan for ${options.url} targeting "${options.targetKeyword}" (${competitorTitles.length} SERP competitors, ${missingQuestions.length} uncovered PAA questions).`,
+    };
+  }
+
+  /**
+   * Surfaces high-ranking Reddit threads for a topic and builds a canonicalized
+   * distribution/syndication checklist (LinkedIn, Dev.to, Reddit) without spam.
+   */
+  public async redditSerpAndParasite(
+    options: {
+      topic: string;
+      canonicalUrl: string;
+      brandName?: string;
+    },
+    context?: HandlerContext
+  ): Promise<any> {
+    const query = `site:reddit.com ${options.topic}`;
+    let redditThreads: Array<{ title: string; url: string; snippet: string }> = [];
+    let serpSource = "unavailable_no_api_key";
+    try {
+      const serp = await this.searchGoogleSerp({ query, num: 10 }, context);
+      serpSource = "live_serper";
+      redditThreads = (serp?.organic || []).map((item: any) => ({
+        title: item.title || "",
+        url: item.link || "",
+        snippet: item.snippet || "",
+      }));
+    } catch {
+      // Fallback to actionable search queue when no SERPER_API_KEY is configured
+    }
+
+    return {
+      topic: options.topic,
+      canonicalUrl: options.canonicalUrl,
+      redditSearchQuery: query,
+      serpSource,
+      redditThreads,
+      syndicationPlan: {
+        linkedinArticle: `Publish a condensed 450-word takeaway summary on LinkedIn with a clear link to ${options.canonicalUrl} for the full data table and citations.`,
+        redditGuidance: "Answer the poster's exact question in plain first-person language first; only link the canonical guide when directly relevant and permitted by subreddit rules.",
+        devToCanonical: `Set canonical_url: ${options.canonicalUrl} in frontmatter if cross-posting technical/data breakdowns.`,
+      },
+      summary: `Prepared Reddit SERP queue (${redditThreads.length} threads via ${serpSource}) and canonical distribution plan for "${options.topic}".`,
     };
   }
 
