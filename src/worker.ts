@@ -124,6 +124,8 @@ export default {
         try {
           const result = await activeHandler.handle(taskRecord, {
             podConfig: config,
+            orreryBinding: (env as any).ORRERY,
+            env: env as any,
             now,
             publishEvent: async (evTopic, toPod, payload) => {
               await tincan.publish(evTopic, toPod, payload);
@@ -226,6 +228,8 @@ export default {
         try {
           const result = await activeHandler.handle(taskRecord, {
             podConfig: config,
+            orreryBinding: (env as any).ORRERY,
+            env: env as any,
             now,
             publishEvent: async (evTopic, toPod, pl) => {
               await tincan.publish(evTopic, toPod, pl);
