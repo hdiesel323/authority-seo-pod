@@ -9,6 +9,13 @@ export interface PodConfig {
   hubToken?: string;
   apiKey?: string;
   port?: number;
+  /** Orrery base URL (ORRERY_URL); a service binding is preferred when present. */
+  orreryUrl?: string;
+  /**
+   * Extra hosts (ORRERY_ALLOWED_HOSTS; "*.example.com" allowed) trusted to receive
+   * the hub bearer over HTTPS when ORRERY_URL is used instead of the binding.
+   */
+  orreryAllowedHosts?: string[];
 }
 
 export type TaskStatus = "pending" | "running" | "completed" | "failed";
@@ -30,6 +37,10 @@ export interface HandlerContext {
   podConfig: PodConfig;
   now: number;
   publishEvent: (topic: string, toPod: string, payload: any) => Promise<void>;
+  /** Cloudflare service binding to Orrery (env.ORRERY), when deployed as a Worker. */
+  orreryBinding?: { fetch: typeof fetch };
+  /** Worker env, for secrets such as SERPER_API_KEY, EXA_API_KEY, INDEXNOW_KEY. */
+  env?: Record<string, any>;
 }
 
 export interface TaskHandler<TSpec = any, TResult = any> {
