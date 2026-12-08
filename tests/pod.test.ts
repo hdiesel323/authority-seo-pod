@@ -38,9 +38,18 @@ describe("Factory Pod Template Test Suite", () => {
       updatedAt: Date.now(),
     };
 
+    const orreryBinding = {
+      fetch: (async () =>
+        new Response(JSON.stringify({ status: "completed", pages: [], findings: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })) as unknown as typeof fetch,
+    };
+
     const res = await handler.handle(task, {
       podConfig: config,
       now: Date.now(),
+      orreryBinding,
       publishEvent: async (topic, toPod, payload) => {
         publishedTopic = topic;
       },

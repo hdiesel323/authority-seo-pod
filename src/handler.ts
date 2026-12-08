@@ -132,10 +132,15 @@ export class AuthoritySeoPodHandler implements TaskHandler {
         if (targetUrl) {
           const connector = new OrreryConnector({
             orreryUrl: podConfig.orreryUrl,
+            orreryAllowedHosts: podConfig.orreryAllowedHosts ?? context.env?.ORRERY_ALLOWED_HOSTS,
             FACTORY_HUB_TOKEN: podConfig.hubToken,
             ORRERY: context.orreryBinding || (podConfig as any).ORRERY || (podConfig as any).orreryBinding,
           });
+          // Throws UnsafeUrlError for a rejected target, failing the task explicitly.
           const audit = await connector.auditDomain(targetUrl, { sampleCap: spec.sampleCap || 10 });
+          if (audit?.status === "failed") {
+            throw new Error(`${audit.error}: ${(audit.diagnostics || []).join("; ")}`);
+          }
           let domain = "target.domain";
           try { domain = new URL(targetUrl).hostname; } catch {}
 

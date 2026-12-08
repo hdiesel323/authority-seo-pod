@@ -18,6 +18,10 @@ export function loadPodConfig(env?: Record<string, any>): PodConfig {
   const apiKey = get("ORCAROUTER_API_KEY", "");
   const port = parseInt(get("PORT", "5100"), 10);
   const orreryUrl = get("ORRERY_URL", "http://127.0.0.1:8787");
+  const orreryAllowedHosts = get("ORRERY_ALLOWED_HOSTS", "")
+    .split(/[\s,]+/)
+    .map((h) => h.trim().toLowerCase())
+    .filter(Boolean);
 
   let capabilities: string[] = ["task_execution", "tincan_messaging", "health_reporting"];
   const rawCaps = get("POD_CAPABILITIES", "");
@@ -38,6 +42,7 @@ export function loadPodConfig(env?: Record<string, any>): PodConfig {
     hubUrl,
     hubToken,
     orreryUrl,
+    orreryAllowedHosts,
     apiKey,
     port,
   };
