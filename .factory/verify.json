@@ -1,0 +1,9 @@
+{
+  "install": [
+    ["npm", "ci", "--include=dev", "--no-audit", "--no-fund"]
+  ],
+  "verify": [
+    ["npm", "run", "check"],
+    ["npm", "test"]
+  ]
+}
